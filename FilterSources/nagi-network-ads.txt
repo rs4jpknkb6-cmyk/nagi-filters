@@ -1,0 +1,14 @@
+! Nagi supplemental advertising rules. Apply only to third-party requests.
+||adfstat.yandex.ru^$third-party
+||adserver.unityads.unity3d.com^$third-party
+||ads.microsoft.com^$third-party
+||adtech.yahooinc.com^$third-party
+||afs.googlesyndication.com^$third-party
+||an.facebook.com^$third-party
+||auction.unityads.unity3d.com^$third-party
+||config.unityads.unity3d.com^$third-party
+||gemini.yahoo.com^$third-party
+||m.doubleclick.net^$third-party
+||mediavisor.doubleclick.net^$third-party
+||partnerads.ysm.yahoo.com^$third-party
+||webview.unityads.unity3d.com^$third-party

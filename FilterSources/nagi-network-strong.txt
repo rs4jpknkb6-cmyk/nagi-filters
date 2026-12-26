@@ -1,0 +1,27 @@
+! Opt-in Nagi rules. Social integrations and device telemetry, third-party only.
+||assets.pinterest.com/js/pinit.js^$third-party
+||connect.facebook.net^$third-party
+||graph.facebook.com^$third-party
+||instagram.com/embed.js^$third-party
+||platform.linkedin.com/in.js^$third-party
+||platform.twitter.com/widgets.js^$third-party
+||platform.x.com/widgets.js^$third-party
+! Device telemetry
+||adsfs.oppomobile.com^$third-party
+||adx.ads.oppomobile.com^$third-party
+||api-adservices.apple.com^$third-party
+||bdapi-ads.realmemobile.com^$third-party
+||bdapi-in-ads.realmemobile.com^$third-party
+||books-analytics-events.apple.com^$third-party
+||ck.ads.oppomobile.com^$third-party
+||data.ads.oppomobile.com^$third-party
+||data.mistat.india.xiaomi.com^$third-party
+||data.mistat.rus.xiaomi.com^$third-party
+||data.mistat.xiaomi.com^$third-party
+||grs.hicloud.com^$third-party
+||iadsdk.apple.com^$third-party
+||iot-eu-logser.realme.com^$third-party
+||iot-logser.realme.com^$third-party
+||notes-analytics-events.apple.com^$third-party
+||tracking.rus.miui.com^$third-party
+||weather-analytics-events.apple.com^$third-party

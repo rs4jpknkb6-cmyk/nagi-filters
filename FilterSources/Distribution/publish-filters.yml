@@ -1,0 +1,74 @@
+name: Publish Nagi filter data
+
+on:
+  schedule:
+    - cron: '27 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nagi-filter-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify and stage the daily release
+        env:
+          NAGI_FILTER_PUBLIC_KEY: ${{ vars.NAGI_FILTER_PUBLIC_KEY }}
+          NAGI_FILTER_SIGNING_KEY: ${{ secrets.NAGI_FILTER_SIGNING_KEY }}
+          MINIMUM_APP_VERSION: ${{ vars.NAGI_FILTER_MINIMUM_APP_VERSION || '1.0' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          publication="$RUNNER_TEMP/filter-publication"
+          branch=refs/heads/filter-publication
+          remote_ref=$(git ls-remote --heads origin "$branch")
+          if [[ -n "$remote_ref" ]]; then
+            git fetch origin "$branch"
+            git worktree add --detach "$publication" FETCH_HEAD
+            [[ -f "$publication/manifest.json" ]]
+          else
+            git worktree add --orphan -b filter-publication "$publication"
+          fi
+          today=$(date -u '+%F')
+          current=$(python3 -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(json.loads(p.read_bytes())["version"] if p.exists() else "")' "$publication/manifest.json")
+          if [[ "$today" != "$current" ]]; then
+            env -u NAGI_FILTER_SIGNING_KEY FilterSources/Distribution/setup_converter.sh "$RUNNER_TEMP/converter"
+            python3 FilterSources/Distribution/prepare_release.py \
+              --converter "$RUNNER_TEMP/converter/ConverterTool" --date "$today" \
+              --pages "$publication" --minimum-app-version "$MINIMUM_APP_VERSION"
+            unset NAGI_FILTER_SIGNING_KEY
+            python3 - "$publication/releases" <<'PY'
+          from pathlib import Path
+          import shutil
+          import sys
+          for obsolete in sorted(Path(sys.argv[1]).iterdir(), reverse=True)[3:]:
+              shutil.rmtree(obsolete)
+          PY
+            git -C "$publication" add -- manifest.json manifest.sig releases sources
+            git -C "$publication" -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish filters $today"
+            git -C "$publication" push origin "HEAD:$branch"
+          fi
+          mkdir -p "$RUNNER_TEMP/nagi-pages"
+          cp -R "$publication/manifest.json" "$publication/manifest.sig" "$publication/releases" "$publication/sources" "$RUNNER_TEMP/nagi-pages/"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/nagi-pages
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy the verified data
+        id: publish
+        uses: actions/deploy-pages@v4

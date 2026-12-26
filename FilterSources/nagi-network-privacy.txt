@@ -1,0 +1,21 @@
+! Nagi supplemental tracking and social advertising rules.
+||ads-api.tiktok.com^$third-party
+||ads-api.twitter.com^$third-party
+||ads-sg.tiktok.com^$third-party
+||ads.pinterest.com^$third-party
+||ads.tiktok.com^$third-party
+||ads.youtube.com^$third-party
+||analytics.query.yahoo.com^$third-party
+||analytics.s3.amazonaws.com^$third-party
+||analyticsengine.s3.amazonaws.com^$third-party
+||appmetrica.yandex.ru^$third-party
+||beap-bc.yahoo.com^$third-party
+||c.bing.com^$third-party
+||click.googleanalytics.com^$third-party
+||facebook.com/tr^$third-party
+||log.byteoversea.com^$third-party
+||log.fc.yahoo.com^$third-party
+||metrika.yandex.ru^$third-party
+||sstats.adobe.com^$third-party
+||udc.yahoo.com^$third-party
+||udcm.yahoo.com^$third-party
