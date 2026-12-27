@@ -20,6 +20,11 @@ jobs:
           cd "$RUNNER_TEMP/converter"
           test "$(git rev-parse HEAD)" = 175c4b8136d07567b1ea2ca007b1002981db807c
           swift --version
+          # The unrelated buildengine command requires Apple's App Group API. Compile only
+          # the upstream convert command, leaving the converter implementation untouched.
+          sed -i 's/^                "FilterEngine",$/                "ContentBlockerConverter",/' Package.swift
+          sed -i '/BuildEngineCommand.self,/d' Sources/CommandLineWrapper/main.swift
+          rm Sources/CommandLineWrapper/BuildEngineCommand.swift
           swift build --disable-automatic-resolution -c release --product ConverterTool
       - name: Compare all four outputs for the checked-in input lists
         shell: bash
