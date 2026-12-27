@@ -1,0 +1,43 @@
+name: Compare Linux converter to macOS reference
+on:
+  push:
+    branches: [check/linux-converter]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the pinned converter without signing or publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --branch v4.3.2 https://github.com/AdguardTeam/SafariConverterLib.git "$RUNNER_TEMP/converter"
+          cd "$RUNNER_TEMP/converter"
+          test "$(git rev-parse HEAD)" = 175c4b8136d07567b1ea2ca007b1002981db807c
+          swift --version
+          swift build --disable-automatic-resolution -c release --product ConverterTool
+      - name: Compare all four outputs for the checked-in input lists
+        shell: bash
+        run: |
+          set -euo pipefail
+          converter="$RUNNER_TEMP/converter/.build/release/ConverterTool"
+          cp -R FilterSources "$RUNNER_TEMP/inputs"
+          cd "$RUNNER_TEMP/inputs"
+          # The production script pins the macOS binary. Substitute the hash of the freshly built
+          # pinned source in this temporary copy only, for the comparison.
+          digest=$(sha256sum "$converter" | cut -d' ' -f1)
+          sed -i "s/^CONVERTER_SHA256 = .*/CONVERTER_SHA256 = \"$digest\"/" build_rules.py
+          python3 build_rules.py "$converter"
+          cd WebKitRules
+          sha256sum *.json advanced.txt
+          sha256sum --check <<'EXPECTED'
+          9f3cc46b3c13de9cac2be8c61edeb757abcedd64dd7fcb48ef9bb8e4d3256a8d  ads.json
+          219de786884fdcbdde8d5e5508f403dfa6404d0f2b3b2d31a6869cde1d388244  advanced.txt
+          b80b01617307f9e80586c1313ba5d0ef0359b2f6784df6b35565a1b2eef0d8ab  privacy.json
+          5641b09e13d2dd598b757a4e974b79223a342c400ed8fc795752dac5eb6d5123  strong.json
+          EXPECTED
