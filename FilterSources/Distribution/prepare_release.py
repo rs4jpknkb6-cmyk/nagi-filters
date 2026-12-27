@@ -2,6 +2,8 @@
 """Build, validate, and stage a signed Nagi filter release without publishing it."""
 
 import argparse
+import base64
+import sys
 from datetime import date
 import hashlib
 import json
@@ -72,11 +74,7 @@ def supported_advanced(line):
     return bool(name and (name["quoted"] or name["bare"]).removesuffix(".js") in SCRIPTLETS and invocation.endswith(")"))
 
 
-def stage(args, temporary):
-    secret = os.environ.pop("NAGI_FILTER_SIGNING_KEY", None)
-    if not secret:
-        raise ValueError("Signing key is not configured")
-    input_dir = temporary / "FilterSources"
+def convert(args, input_dir):
     input_dir.mkdir()
     for name, url in UPSTREAM.items():
         target = input_dir / name
@@ -93,7 +91,10 @@ def stage(args, temporary):
             source = SOURCES.parent / "NagiBrowser" / "Filters" / name
         shutil.copyfile(source, input_dir / name)
     output = input_dir / "WebKitRules"
-    subprocess.run(["python3", input_dir / "build_rules.py", args.converter], check=True)
+    command = ["python3", input_dir / "build_rules.py", args.converter]
+    if sys.platform == "linux":
+        command.append(hashlib.sha256(args.converter.read_bytes()).hexdigest())
+    subprocess.run(command, check=True)
     shutil.copyfile(input_dir / "nagi-site-ads.txt", output / "nagi-site-ads.txt")
     advanced = output / "advanced.txt"
     all_lines = advanced.read_text(encoding="utf-8").splitlines()
@@ -103,6 +104,16 @@ def stage(args, temporary):
     advanced.write_text("\n".join(kept) + "\n", encoding="utf-8")
     print(f"Advanced: {len(kept)} supported rules, {len(all_lines) - len(kept)} excluded by the supported syntax/name list")
 
+
+def stage(args, temporary, input_dir, secret):
+    output = input_dir / "WebKitRules"
+    if output.is_symlink() or {p.name for p in output.iterdir()} != set(LIMITS):
+        raise ValueError("Unexpected output files")
+    source_names = [*UPSTREAM, *SUPPLEMENTAL, "build_rules.py", "README.md"]
+    for path in [*(input_dir / name for name in source_names), *(output / name for name in LIMITS)]:
+        name = path.name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Invalid input path: {name}")
     last_manifest = args.pages / "manifest.json"
     previous = json.loads(last_manifest.read_bytes()) if last_manifest.is_file() else None
     if previous and previous["version"] >= args.date:
@@ -127,19 +138,33 @@ def stage(args, temporary):
             raise ValueError(f"Rule count dropped 20% or more: {name} ({counts[name]} → {count})")
         files.append({"name": name, "byteCount": len(data), "sha256": hashlib.sha256(data).hexdigest(), "ruleCount": count})
 
-    verifier = temporary / "verify-webkit"
-    subprocess.run(["swiftc", "-parse-as-library", SCRIPTS / "VerifyWebKitRules.swift", "-o", verifier], check=True)
-    subprocess.run([verifier, *[output / name for name in LIMITS if name.endswith(".json")]], check=True)
+    if sys.platform == "darwin":
+        verifier = temporary / "verify-webkit"
+        subprocess.run(["swiftc", "-parse-as-library", SCRIPTS / "VerifyWebKitRules.swift", "-o", verifier], check=True)
+        subprocess.run([verifier, *[output / name for name in LIMITS if name.endswith(".json")]], check=True)
     manifest = temporary / "manifest.json"
     manifest.write_text(json.dumps({"format": 1, "version": args.date, "minimumAppVersion": args.minimum_app_version,
                                     "files": files}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     signature = temporary / "manifest.sig"
-    subprocess.run(["swift", SCRIPTS / "ReleaseSigning.swift", "sign", manifest, signature], check=True,
-                   env={**os.environ, "NAGI_FILTER_SIGNING_KEY": secret})
+    if sys.platform == "linux":
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(secret.strip(), validate=True))
+        expected = base64.b64decode(os.environ["NAGI_FILTER_PUBLIC_KEY"].strip(), validate=True)
+        public = key.public_key()
+        if public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) != expected:
+            raise ValueError("Signing key does not match the public key")
+        data = manifest.read_bytes()
+        signed = key.sign(data)
+        public.verify(signed, data)
+        signature.write_bytes(signed)
+    else:
+        subprocess.run(["swift", SCRIPTS / "ReleaseSigning.swift", "sign", manifest, signature], check=True,
+                       env={**os.environ, "NAGI_FILTER_SIGNING_KEY": secret})
 
     archived = temporary / "sources.zip"
     with ZipFile(archived, "w", compression=ZIP_DEFLATED) as archive:
-        for name in [*UPSTREAM, *SUPPLEMENTAL, "build_rules.py", "README.md"]:
+        for name in source_names:
             archive.write(input_dir / name, f"FilterSources/{name}")
         for name in ["NOTICE.txt", "GPL-3.0.txt"]:
             source = SOURCES / name
@@ -164,16 +189,31 @@ def stage(args, temporary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--converter", required=True, type=lambda value: Path(value).resolve())
-    parser.add_argument("--pages", required=True, type=Path)
-    parser.add_argument("--date", type=lambda value: date.fromisoformat(value).isoformat(), required=True)
+    parser.add_argument("--converter", type=lambda value: Path(value).resolve())
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--prepare-only", type=Path)
+    modes.add_argument("--sign-only", type=Path)
+    parser.add_argument("--pages", type=Path)
+    parser.add_argument("--date", type=lambda value: date.fromisoformat(value).isoformat())
     parser.add_argument("--minimum-app-version", default="1.0")
     parser.add_argument("--offline", action="store_true", help="Use checked-in upstream snapshots for local verification.")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,6}){0,2}", args.minimum_app_version):
         parser.error("Invalid minimum app version")
+    secret = os.environ.pop("NAGI_FILTER_SIGNING_KEY", None)
+    if not args.sign_only and not args.converter:
+        parser.error("--converter is required for conversion")
+    if args.prepare_only:
+        convert(args, args.prepare_only)
+        return
+    if not args.pages or not args.date or not secret:
+        parser.error("Publication requires --pages, --date and a signing key")
     with TemporaryDirectory() as name:
-        stage(args, Path(name))
+        temporary = Path(name)
+        input_dir = args.sign_only or temporary / "FilterSources"
+        if not args.sign_only:
+            convert(args, input_dir)
+        stage(args, temporary, input_dir, secret)
 
 
 if __name__ == "__main__":

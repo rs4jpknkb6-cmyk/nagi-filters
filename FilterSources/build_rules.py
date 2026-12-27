@@ -41,9 +41,9 @@ def is_declarative(line: str) -> bool:
     )
 
 
-def build(converter: Path) -> None:
-    if hashlib.sha256(converter.read_bytes()).hexdigest() != CONVERTER_SHA256:
-        raise SystemExit("Expected the official arm64 SafariConverterLib v4.3.2 ConverterTool.")
+def build(converter: Path, expected_hash: str = CONVERTER_SHA256) -> None:
+    if hashlib.sha256(converter.read_bytes()).hexdigest() != expected_hash:
+        raise SystemExit("ConverterTool does not match the expected SHA-256.")
 
     DESTINATION.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as temporary_directory:
@@ -95,6 +95,9 @@ def build(converter: Path) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: build_rules.py /path/to/ConverterTool")
-    build(Path(sys.argv[1]).resolve())
+    if len(sys.argv) == 3 and sys.platform == "linux":
+        build(Path(sys.argv[1]).resolve(), sys.argv[2])
+    elif len(sys.argv) == 2:
+        build(Path(sys.argv[1]).resolve())
+    else:
+        raise SystemExit("Usage: build_rules.py /path/to/ConverterTool [linux-build-sha256]")

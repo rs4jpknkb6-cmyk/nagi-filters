@@ -34,16 +34,52 @@ jobs:
   build:
     needs: needs-update
     if: needs.needs-update.outputs.publish == 'true'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      day: ${{ steps.convert.outputs.day }}
     steps:
       - uses: actions/checkout@v6
-      - name: Verify and stage the daily release
+        with:
+          persist-credentials: false
+      - name: Convert the upstream lists without signing credentials
+        id: convert
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "day=$(date -u '+%F')" >> "$GITHUB_OUTPUT"
+          bash FilterSources/Distribution/setup_converter_linux.sh "$RUNNER_TEMP/converter"
+          python3 FilterSources/Distribution/prepare_release.py \
+            --converter "$RUNNER_TEMP/converter/.build/release/ConverterTool" \
+            --prepare-only "$RUNNER_TEMP/inputs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: converted-rules
+          path: ${{ runner.temp }}/inputs
+          retention-days: 2
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.publish.outputs.revision }}
+      day: ${{ needs.build.outputs.day }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: converted-rules
+          path: ${{ runner.temp }}/inputs
+      - name: Validate, sign and stage the publication
+        id: publish
         env:
           NAGI_FILTER_PUBLIC_KEY: ${{ vars.NAGI_FILTER_PUBLIC_KEY }}
           NAGI_FILTER_SIGNING_KEY: ${{ secrets.NAGI_FILTER_SIGNING_KEY }}
           MINIMUM_APP_VERSION: ${{ vars.NAGI_FILTER_MINIMUM_APP_VERSION || '1.0' }}
+          TODAY: ${{ needs.build.outputs.day }}
         shell: bash
         run: |
           set -euo pipefail
@@ -53,45 +89,126 @@ jobs:
           if [[ -n "$remote_ref" ]]; then
             git fetch origin "$branch"
             git worktree add --detach "$publication" FETCH_HEAD
-            [[ -f "$publication/manifest.json" ]]
+            [[ -f "$publication/manifest.json" || -f "$publication/rejected.txt" ]]
           else
-            git worktree add --orphan -b filter-publication "$publication"
+            git worktree add --detach "$publication" HEAD
+            git -C "$publication" switch --orphan filter-publication
           fi
-          today=$(date -u '+%F')
+          if [[ -f "$publication/rejected.txt" ]] && grep -Fxq "$TODAY" "$publication/rejected.txt"; then
+            echo "Already rejected by WebKit: $TODAY"
+            exit 1
+          fi
           current=$(python3 -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(json.loads(p.read_bytes())["version"] if p.exists() else "")' "$publication/manifest.json")
-          if [[ "$today" != "$current" ]]; then
-            env -u NAGI_FILTER_SIGNING_KEY FilterSources/Distribution/setup_converter.sh "$RUNNER_TEMP/converter"
+          if [[ "$TODAY" != "$current" ]]; then
             python3 FilterSources/Distribution/prepare_release.py \
-              --converter "$RUNNER_TEMP/converter/ConverterTool" --date "$today" \
+              --sign-only "$RUNNER_TEMP/inputs" --date "$TODAY" \
               --pages "$publication" --minimum-app-version "$MINIMUM_APP_VERSION"
             unset NAGI_FILTER_SIGNING_KEY
-            python3 - "$publication/releases" <<'PY'
+            python3 - "$publication/releases" <<'PYTHON'
           from pathlib import Path
           import shutil
           import sys
           for obsolete in sorted(Path(sys.argv[1]).iterdir(), reverse=True)[3:]:
               shutil.rmtree(obsolete)
-          PY
+          PYTHON
             git -C "$publication" add -- manifest.json manifest.sig releases sources
             git -C "$publication" -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish filters $today"
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish filters $TODAY"
             git -C "$publication" push origin "HEAD:$branch"
           fi
+          echo "revision=$(git -C "$publication" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/nagi-pages"
           cp -R "$publication/manifest.json" "$publication/manifest.sig" "$publication/releases" "$publication/sources" "$RUNNER_TEMP/nagi-pages/"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ${{ runner.temp }}/nagi-pages
+
   deploy:
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.publish.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - name: Deploy the verified data
-        id: publish
+      - name: Deploy the signed data
+        id: deploy
         uses: actions/deploy-pages@v4
+
+  webkit:
+    needs: [publish, deploy]
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      rejected: ${{ steps.verify.outputs.rejected }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.publish.outputs.revision }}
+          path: published
+          persist-credentials: false
+      - name: Compile the exact published lists
+        id: verify
+        env:
+          DAY: ${{ needs.publish.outputs.day }}
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library FilterSources/Distribution/VerifyWebKitRules.swift -o "$RUNNER_TEMP/check"
+          files=(published/releases/"$DAY"/{ads,privacy,strong}.json)
+          for f in "${files[@]}"; do test -s "$f"; done
+          if ! "$RUNNER_TEMP/check" "${files[@]}"; then
+            echo "rejected=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+  rollback:
+    needs: [publish, webkit]
+    if: always() && needs.webkit.outputs.rejected == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: filter-publication
+          fetch-depth: 2
+      - name: Restore the previous signed publication, only if still current
+        env:
+          REVISION: ${{ needs.publish.outputs.revision }}
+          DAY: ${{ needs.publish.outputs.day }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            git revert --no-commit HEAD
+          else
+            git rm -r -- .
+          fi
+          printf '%s\n' "$DAY" > rejected.txt
+          git add rejected.txt
+          git commit -m "Withdraw filters $DAY after WebKit rejection"
+          git push origin HEAD:refs/heads/filter-publication
+          mkdir "$RUNNER_TEMP/rollback"
+          if [[ -f manifest.json ]]; then
+            cp -R manifest.json manifest.sig releases sources "$RUNNER_TEMP/rollback/"
+          else
+            printf '%s\n' 'No verified release available' > "$RUNNER_TEMP/rollback/index.html"
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          name: rollback-pages
+          path: ${{ runner.temp }}/rollback
+      - uses: actions/deploy-pages@v4
+        with:
+          artifact_name: rollback-pages
