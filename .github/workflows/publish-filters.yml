@@ -2,7 +2,8 @@ name: Publish Nagi filter data
 
 on:
   schedule:
-    - cron: '27 3 * * *'
+    # 03:17 to 06:17 JST, with up to three hourly retries.
+    - cron: '17 18,19,20,21 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -10,7 +11,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  needs-update:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          publish=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            feed="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/manifest.json"
+            if curl -fsS --max-time 20 "$feed" -o manifest.json &&
+               python3 -c 'import datetime,json,sys; sys.exit(json.load(open("manifest.json"))["version"] != datetime.datetime.now(datetime.timezone.utc).date().isoformat())'; then
+              publish=false
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: needs-update
+    if: needs.needs-update.outputs.publish == 'true'
     runs-on: macos-15
     permissions:
       contents: write
