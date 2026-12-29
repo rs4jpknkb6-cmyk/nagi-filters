@@ -1,0 +1,3 @@
+! Nagi site-specific cosmetic rules. This file is separate from the generated filter lists.
+! Yahoo! Finance mobile quote pages render this sponsored card as an independent section.
+finance.yahoo.co.jp##main > section#pr_main3:has(a[data-cl-params^="_cl_link:bz_sp_us_det_"] img[alt^="【PR】"])
