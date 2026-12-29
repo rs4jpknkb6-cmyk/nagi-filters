@@ -22,11 +22,22 @@ ADVANCED_MARKER = re.compile(
 )
 ELEMENT_EXCEPTION = re.compile(r"^[^#!]*#@(?:[$?%]|#\+js).*$")
 ADVANCED_EXCEPTION = re.compile(r"^@@\|\|[A-Za-z0-9.-]+\^\$[\w,-]+$")
+# The lists also carry uBlock Origin's own names ("ubo-acs"). These run the same commands as the names Nagi knows.
+UBO_SCRIPTLET = re.compile(r"""(#@?%#//scriptlet\(\s*['"])ubo-([\w-]+?)(?:\.js)?(?=['"])""")
+UBO_NAMES = {
+    "set-constant", "set", "abort-current-inline-script", "acis", "acs", "abort-on-property-read", "aopr",
+    "no-fetch-if", "prevent-fetch", "addEventListener-defuser", "aeld", "no-setTimeout-if", "nostif",
+    "no-window-open-if", "nowoif", "remove-node-text", "rmnt", "remove-attr", "ra", "remove-class", "rc",
+}
 FILTERS = {
     "ads": ("easylist.txt", "adguard-japanese.txt", "nagi-network-ads.txt"),
     "privacy": ("easyprivacy.txt", "nagi-network-privacy.txt"),
     "strong": ("nagi-network-strong.txt",),
 }
+
+
+def plain_name(line: str) -> str:
+    return UBO_SCRIPTLET.sub(lambda m: m[1] + m[2] if m[2] in UBO_NAMES else m[0], line)
 
 
 def is_declarative(line: str) -> bool:
@@ -77,13 +88,13 @@ def build(converter: Path, expected_hash: str = CONVERTER_SHA256) -> None:
             if category == "strong":
                 continue
             for raw_line in advanced_file.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
+                line = plain_name(raw_line.strip())
                 if is_declarative(line):
                     advanced_lines[line] = None
             # The converter may resolve or discard an exception before emitting its advanced list.
             # Keep explicit advanced exceptions so the runtime can apply them to a matching rule.
             for raw_line in source.splitlines():
-                line = raw_line.strip()
+                line = plain_name(raw_line.strip())
                 if ELEMENT_EXCEPTION.fullmatch(line) and is_declarative(line):
                     advanced_lines[line] = None
         if not advanced_lines:

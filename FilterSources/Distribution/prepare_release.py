@@ -26,7 +26,7 @@ UPSTREAM = {
 SUPPLEMENTAL = ("nagi-network-ads.txt", "nagi-network-privacy.txt", "nagi-network-strong.txt", "nagi-site-ads.txt")
 LIMITS = {"ads.json": 24 << 20, "privacy.json": 24 << 20, "strong.json": 512 << 10,
           "advanced.txt": 8 << 20, "nagi-site-ads.txt": 512 << 10}
-BASE_COUNTS = {"ads.json": 67821, "privacy.json": 56918, "strong.json": 30}
+BASE_COUNTS = {"ads.json": 74000, "privacy.json": 57242, "strong.json": 30}
 ACTIONS = {"block", "css-display-none", "ignore-previous-rules"}
 SCRIPTLETS = {
     "set-constant", "abort-current-inline-script", "prevent-fetch", "prevent-setTimeout",

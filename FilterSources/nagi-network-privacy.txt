@@ -9,6 +9,7 @@
 ||analytics.s3.amazonaws.com^$third-party
 ||analyticsengine.s3.amazonaws.com^$third-party
 ||appmetrica.yandex.ru^$third-party
+||ats-wrapper.privacymanager.io^$third-party
 ||beap-bc.yahoo.com^$third-party
 ||c.bing.com^$third-party
 ||click.googleanalytics.com^$third-party
