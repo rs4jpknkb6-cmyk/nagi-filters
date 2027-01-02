@@ -1,10 +1,20 @@
 name: Publish Nagi filter data
+run-name: ${{ startsWith(inputs.operation, 'verify') && format('Check only · {0}', inputs.operation) || 'Publish Nagi filter data' }}
 
 on:
   schedule:
     # 03:17 to 06:17 JST, with up to three hourly retries.
     - cron: '17 18,19,20,21 * * *'
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Publish on main, or only verify the currently signed data
+        type: choice
+        default: publish
+        options:
+          - publish
+          - verify
+          - verify-arm64
 
 concurrency:
   group: nagi-filter-pages
@@ -19,10 +29,14 @@ jobs:
     steps:
       - id: check
         shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           publish=true
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$OPERATION" != publish ]]; then
+            publish=false
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             feed="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/manifest.json"
             if curl -fsS --max-time 20 "$feed" -o manifest.json &&
                python3 -c 'import datetime,json,sys; sys.exit(json.load(open("manifest.json"))["version"] != datetime.datetime.now(datetime.timezone.utc).date().isoformat())'; then
@@ -33,7 +47,7 @@ jobs:
 
   build:
     needs: needs-update
-    if: needs.needs-update.outputs.publish == 'true'
+    if: github.ref == 'refs/heads/main' && needs.needs-update.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -95,8 +109,8 @@ jobs:
             git -C "$publication" switch --orphan filter-publication
           fi
           if [[ -f "$publication/rejected.txt" ]] && grep -Fxq "$TODAY" "$publication/rejected.txt"; then
-            echo "Already rejected by WebKit: $TODAY"
-            exit 1
+            echo "::notice::Already withdrawn after WebKit rejection on $TODAY. No new publication."
+            exit 0
           fi
           current=$(python3 -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(json.loads(p.read_bytes())["version"] if p.exists() else "")' "$publication/manifest.json")
           if [[ "$TODAY" != "$current" ]]; then
@@ -120,11 +134,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nagi-pages"
           cp -R "$publication/manifest.json" "$publication/manifest.sig" "$publication/releases" "$publication/sources" "$RUNNER_TEMP/nagi-pages/"
       - uses: actions/upload-pages-artifact@v4
+        if: steps.publish.outputs.revision != ''
         with:
           path: ${{ runner.temp }}/nagi-pages
 
   deploy:
     needs: publish
+    if: needs.publish.outputs.revision != ''
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -139,10 +155,17 @@ jobs:
 
   webkit:
     needs: [publish, deploy]
-    runs-on: macos-15
+    if: >-
+      always() && !cancelled() && (needs.deploy.result == 'success' ||
+      inputs.operation == 'verify' || inputs.operation == 'verify-arm64')
+    # Use a second pool instead of depending on the congested arm64 image.
+    runs-on: ${{ inputs.operation == 'verify-arm64' && 'macos-15' || 'macos-26-intel' }}
+    continue-on-error: true
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
+      accepted: ${{ steps.verify.outputs.accepted }}
       rejected: ${{ steps.verify.outputs.rejected }}
     steps:
       - uses: actions/checkout@v6
@@ -150,26 +173,50 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.publish.outputs.revision }}
+          ref: ${{ needs.publish.outputs.revision || 'filter-publication' }}
           path: published
           persist-credentials: false
-      - name: Compile the exact published lists
+      - name: Check the signature and compile the exact published lists
         id: verify
         env:
+          NAGI_FILTER_PUBLIC_KEY: ${{ vars.NAGI_FILTER_PUBLIC_KEY }}
           DAY: ${{ needs.publish.outputs.day }}
         run: |
           set -euo pipefail
+          if [[ -z "$DAY" ]]; then
+            DAY=$(python3 -c 'import json; print(json.load(open("published/manifest.json"))["version"])')
+          fi
           swiftc -parse-as-library FilterSources/Distribution/VerifyWebKitRules.swift -o "$RUNNER_TEMP/check"
-          files=(published/releases/"$DAY"/{ads,privacy,strong}.json)
-          for f in "${files[@]}"; do test -s "$f"; done
-          if ! "$RUNNER_TEMP/check" "${files[@]}"; then
+          if "$RUNNER_TEMP/check" --signed published "$DAY"; then
+            echo "accepted=true" >> "$GITHUB_OUTPUT"
+            echo "WebKit accepted $DAY at $(git -C published rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ $? -eq 42 ]]; then
             echo "rejected=true" >> "$GITHUB_OUTPUT"
+            echo "::error::WebKit rejected the signed rules for $DAY"
+          else
             exit 1
           fi
 
+  verification-pending:
+    needs: [publish, deploy, webkit]
+    if: >-
+      always() && (needs.deploy.result == 'success' ||
+      inputs.operation == 'verify' || inputs.operation == 'verify-arm64') &&
+      needs.webkit.outputs.accepted != 'true' && needs.webkit.outputs.rejected != 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Flag an unverified revision without withdrawing it
+        env:
+          DAY: ${{ needs.publish.outputs.day }}
+          REVISION: ${{ needs.publish.outputs.revision }}
+        run: |
+          echo "::warning::WebKit did not finish. No rejection was reported."
+          echo "Recheck ${DAY:-the active date} (${REVISION:-filter-publication}) with FilterSources/Distribution/recheck_filters.py on a Mac." >> "$GITHUB_STEP_SUMMARY"
+
   rollback:
     needs: [publish, webkit]
-    if: always() && needs.webkit.outputs.rejected == 'true'
+    if: always() && needs.publish.result == 'success' && needs.webkit.outputs.rejected == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -212,3 +259,16 @@ jobs:
       - uses: actions/deploy-pages@v4
         with:
           artifact_name: rollback-pages
+
+  rejection:
+    needs: [webkit, rollback]
+    if: always() && needs.webkit.outputs.rejected == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Report a real rejection even after a successful rollback
+        env:
+          ROLLBACK: ${{ needs.rollback.result }}
+        run: |
+          echo "::error::WebKit rejected the rules. Rollback result is $ROLLBACK (skipped for verification-only runs)."
+          exit 1
